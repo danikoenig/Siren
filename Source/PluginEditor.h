@@ -1,8 +1,11 @@
 #pragma once
 #include "PluginProcessor.h"
+#include "FrameOverlay.h"
 
 class SirenEditor : public juce::AudioProcessorEditor
 {
+    FrameOverlay frameOverlay;
+
 public:
     explicit SirenEditor (SirenProcessor&);
     void paint (juce::Graphics&) override;

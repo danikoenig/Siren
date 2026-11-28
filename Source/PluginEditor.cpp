@@ -285,6 +285,7 @@ SirenEditor::SirenEditor (SirenProcessor& p) : AudioProcessorEditor (&p), panel 
 void SirenEditor::paint (juce::Graphics& g) { g.fillAll (SirenColours::bgBottom); }
 void SirenEditor::resized()
 {
+    frameOverlay.attach (*this, 1180.0f);
     panel->setBounds (0, 0, W, H);
     panel->setTransform (juce::AffineTransform::scale ((float) getWidth() / (float) W));
 }

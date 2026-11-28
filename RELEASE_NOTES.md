@@ -1,3 +1,6 @@
+### New in v1.3.1
+- **Frame**: the window now has the same 4 px orange frame as Gain, Dub Delay and Remember, so all plugins share one look
+
 ### New in v1.3.0
 - **Reset and Panic**: right-click the header (or click SIREN) for "Reset all to default" and "Panic: silence now" (stops the drone and the reverb tail at once)
 
