@@ -1,3 +1,6 @@
+### New in v1.3.2
+- Manuals (EN and DE) updated: reset and panic menu, rebuilt reverb, new screenshot with the orange frame
+
 ### New in v1.3.1
 - **Frame**: the window now has the same 4 px orange frame as Gain, Dub Delay and Remember, so all plugins share one look
 
