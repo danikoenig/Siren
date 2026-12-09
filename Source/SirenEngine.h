@@ -7,6 +7,7 @@
 #include <cmath>
 #include <algorithm>
 #include <cstdint>
+#include <complex>
 
 namespace siren
 {
@@ -15,24 +16,64 @@ constexpr int kControlBlock = 32;
 constexpr double kTwoPi = 6.283185307179586;
 
 // ---------------------------------------------------------------- wavetables
+// Band-limited mip-mapped wavetables. Every frame is analysed once (FFT of a 16384-point cycle) and rebuilt as
+// kLevels versions of 2048 points, each keeping only the harmonics that fit below Nyquist for a range of pitches.
+// lookup() picks the level from the phase increment, so no table ever plays harmonics above Nyquist (no aliasing).
 struct Wavetables
 {
-    static constexpr int numTables = 8, numFrames = 16, size = 2048;
+    static constexpr int numTables = 8, numFrames = 16, size = 2048, kLevels = 21, kSrc = 16384;
     std::vector<float> data;
+
+    static int maxHarmonics(int level) { return std::max(1, (int) std::floor(1000.0 * std::pow(2.0, -0.5 * level))); }
 
     Wavetables()
     {
-        data.assign((size_t) numTables * numFrames * (size + 1), 0.0f);
+        data.assign((size_t) numTables * numFrames * kLevels * (size + 1), 0.0f);
+        std::vector<std::complex<double>> src((size_t) kSrc), out((size_t) size);
         for (int t = 0; t < numTables; ++t)
             for (int f = 0; f < numFrames; ++f)
             {
-                float* w = &data[((size_t) t * numFrames + f) * (size + 1)];
                 const double z = f / double(numFrames - 1);
+                // loudness reference: peak of the plain 2048-point cycle (keeps the level of the earlier versions)
                 double peak = 1e-9;
-                for (int i = 0; i < size; ++i) { w[i] = (float) sample(t, z, i / double(size)); peak = std::max(peak, (double) std::abs(w[i])); }
-                for (int i = 0; i < size; ++i) w[i] = (float) (w[i] / peak);
-                w[size] = w[0];
+                for (int i = 0; i < size; ++i) peak = std::max(peak, std::abs(sample(t, z, i / double(size))));
+                for (int i = 0; i < kSrc; ++i) src[(size_t) i] = sample(t, z, i / double(kSrc));
+                fft(src, false);
+                for (int l = 0; l < kLevels; ++l)
+                {
+                    const int hmax = maxHarmonics(l);
+                    std::fill(out.begin(), out.end(), std::complex<double>(0.0));
+                    for (int h = 1; h <= hmax; ++h)
+                    {
+                        const std::complex<double> c = src[(size_t) h] * (1.0 / kSrc);
+                        out[(size_t) h] = c; out[(size_t) (size - h)] = std::conj(c);
+                    }
+                    fft(out, true);
+                    float* w = &data[(((size_t) t * numFrames + f) * kLevels + l) * (size + 1)];
+                    for (int i = 0; i < size; ++i) w[i] = (float) (out[(size_t) i].real() / peak);
+                    w[size] = w[0];
+                }
             }
+    }
+
+    static void fft(std::vector<std::complex<double>>& a, bool inverse)
+    {
+        const size_t n = a.size();
+        for (size_t i = 1, j = 0; i < n; ++i)
+        {
+            size_t bit = n >> 1; for (; j & bit; bit >>= 1) j ^= bit; j ^= bit;
+            if (i < j) std::swap(a[i], a[j]);
+        }
+        for (size_t len = 2; len <= n; len <<= 1)
+        {
+            const double ang = (inverse ? 2.0 : -2.0) * 3.14159265358979323846 / (double) len;
+            const std::complex<double> wl(std::cos(ang), std::sin(ang));
+            for (size_t i = 0; i < n; i += len)
+            {
+                std::complex<double> w(1.0);
+                for (size_t j = 0; j < len / 2; ++j) { const auto u = a[i + j], v = a[i + j + len / 2] * w; a[i + j] = u + v; a[i + j + len / 2] = u - v; w *= wl; }
+            }
+        }
     }
 
     static double sample(int t, double z, double ph)
@@ -51,15 +92,26 @@ struct Wavetables
         }
     }
 
-    inline float lookup(int t, float frame, double phase) const
+    static inline float hermite(float xm1, float x0, float x1, float x2, float t)
     {
+        const float c1 = 0.5f * (x1 - xm1), c2 = xm1 - 2.5f * x0 + 2.0f * x1 - 0.5f * x2, c3 = 0.5f * (x2 - xm1) + 1.5f * (x0 - x1);
+        return ((c3 * t + c2) * t + c1) * t + x0;
+    }
+
+    // inc = phase increment per sample (cycles/sample, include FM): picks the mip level whose top harmonic stays below Nyquist
+    inline float lookup(int t, float frame, double phase, double inc) const
+    {
+        const double need = std::max(1e-9, 2000.0 * inc);                       // level l is fine when 1000*2^(-l/2) * inc <= 0.5
+        const int lv = need <= 1.0 ? 0 : std::min(kLevels - 1, (int) std::ceil(2.0 * std::log2(need)));
         const int f0 = std::min((int) frame, numFrames - 1), f1 = std::min(f0 + 1, numFrames - 1);
         const float ff = frame - (float) f0;
         const double idx = phase * size; const int i0 = (int) idx; const float fr = (float) (idx - i0);
-        const float* a = &data[((size_t) t * numFrames + f0) * (size + 1)];
-        const float* b = &data[((size_t) t * numFrames + f1) * (size + 1)];
-        const float va = a[i0] + fr * (a[i0 + 1] - a[i0]);
-        const float vb = b[i0] + fr * (b[i0 + 1] - b[i0]);
+        constexpr int m = size - 1;                                              // 4-point Hermite, wraps around the cycle
+        const int im = (i0 - 1) & m, i1 = (i0 + 1) & m, i2 = (i0 + 2) & m;
+        const float* a = &data[(((size_t) t * numFrames + f0) * kLevels + lv) * (size + 1)];
+        const float* b = &data[(((size_t) t * numFrames + f1) * kLevels + lv) * (size + 1)];
+        const float va = hermite(a[im], a[i0], a[i1], a[i2], fr);
+        const float vb = f1 == f0 ? va : hermite(b[im], b[i0], b[i1], b[i2], fr);
         return va + ff * (vb - va);
     }
 };
@@ -276,7 +328,7 @@ class Engine
 public:
     void prepare(double sampleRate)
     {
-        sr = sampleRate; reverb.prepare(sr); limiter.prepare(sr); ap1.prepare((int) (0.0023 * sr)); ap2.prepare((int) (0.0071 * sr)); movePhase = 0.0; limPre = 1.0f;
+        sr = sampleRate; reverb.prepare(sr); limiter.prepare(sr); ap1.prepare((int) (0.0023 * sr)); ap2.prepare((int) (0.0071 * sr)); movePhase = 0.0; limPre = 1.0f; pmPrev.fill(0.0);
         for (int i = 0; i < kNumOsc; ++i) { phase[i] = hash01(i, 1.0); incSm[i] = 0; gainL[i] = gainR[i] = 0; }
         for (int l = 0; l < kNumLfo; ++l) { lfoPhase[l] = hash01(l, 7.0); lfoPrev[l] = 0; lfoTgt[l] = (float) (hash01(l, 2.0) * 2 - 1); lfoVal[l] = 0; }
         for (auto& f : filt) for (auto& s : f) s = SVF();
@@ -310,13 +362,14 @@ public:
                 for (int b = kNumBundles - 1; b >= 0; --b)             // C first, then B (modulated by C), then A (modulated by B)
                 {
                     const float pm = fmAmt[b] * modSig;
+                    const double dpm = std::abs((double) pm - pmPrev[(size_t) b]); pmPrev[(size_t) b] = pm;   // phase modulation widens the spectrum
                     for (int k = 0; k < kOscPerBundle; ++k)
                     {
                         const int i = b * kOscPerBundle + k;
                         incSm[i] += smoothCoef * (incTarget[i] - incSm[i]);
                         phase[i] += incSm[i]; phase[i] -= std::floor(phase[i]);
                         double ph = phase[i] + pm; ph -= std::floor(ph);
-                        const float v = wt.lookup(tableIdx, frame, ph);
+                        const float v = wt.lookup(tableIdx, frame, ph, incSm[i] + dpm);
                         gainL[i] += gainCoef * (tgtL[i] - gainL[i]); gainR[i] += gainCoef * (tgtR[i] - gainR[i]);
                         bl[b] += v * gainL[i]; br[b] += v * gainR[i];
                     }
@@ -438,7 +491,7 @@ private:
     static constexpr float kOutputTrim = 0.5f;
     Wavetables wt; Reverb reverb; Limiter limiter; AllpassDelay ap1, ap2; double movePhase = 0.0; float limPre = 1.0f;
     double sr = 48000.0;
-    std::array<double, kNumOsc> phase{}, incTarget{}, incSm{};
+    std::array<double, kNumOsc> phase{}, incTarget{}, incSm{}; std::array<double, kNumBundles> pmPrev{};
     std::array<double, kNumLfo> lfoPhase{}; std::array<float, kNumLfo> lfoVal{}, lfoPrev{}, lfoTgt{};
     std::array<float, kNumOsc> tgtL{}, tgtR{}, gainL{}, gainR{};
     std::array<std::array<SVF, 2>, kNumBundles> filt{}; std::array<float, kNumBundles> bundleGain{}, bundleGainSm{}, fmAmt{};

@@ -1,3 +1,8 @@
+### New in v1.4.0
+- **Cleaner sound**: the wavetables are now band-limited (a version for every pitch range), so no overtones fold back above Nyquist. Saw, Square, Organ and Formant no longer alias on high notes, Pulse/Tri and Crushed are much cleaner at every pitch
+- Smoother table readout (cubic interpolation); the FM between the bundles is band-limited too
+- About 2.5 % more CPU load of one core with all 21 oscillators running
+
 ### New in v1.3.2
 - Manuals (EN and DE) updated: reset and panic menu, rebuilt reverb, new screenshot with the orange frame
 
